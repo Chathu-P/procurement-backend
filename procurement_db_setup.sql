@@ -148,6 +148,7 @@ CREATE TABLE users (
     employee_no           varchar(50)  NOT NULL UNIQUE,          -- university staff ID
     designation           varchar(100),
     department_id         bigint REFERENCES departments(id),
+    role_id               bigint REFERENCES roles(id),
     phone                 varchar(30),
     status                varchar(25)  NOT NULL DEFAULT 'VERIFIED',
     status_reason         varchar(500),                          -- reason for suspend / deactivate
@@ -169,6 +170,7 @@ CREATE TABLE users (
 );
 CREATE UNIQUE INDEX ux_users_email ON users (lower(email));
 CREATE INDEX ix_users_department ON users (department_id);
+CREATE INDEX ix_users_role ON users (role_id);
 CREATE INDEX ix_users_status ON users (status);
 
 COMMENT ON COLUMN users.password_hash IS
@@ -272,6 +274,7 @@ CREATE TABLE audit.users_aud (
     employee_no          varchar(50),
     designation          varchar(100),
     department_id        bigint,
+    role_id              bigint,
     phone                varchar(30),
     status               varchar(25),
     status_reason        varchar(500),
@@ -323,12 +326,12 @@ BEGIN
 
     INSERT INTO audit.users_aud (
         operation, changed_by, client_ip,
-        id, email, full_name, employee_no, designation, department_id, phone,
+        id, email, full_name, employee_no, designation, department_id, role_id, phone,
         status, status_reason, verified_by_id, verified_at,
         password_changed_at, must_change_password, created_at, updated_at)
     VALUES (
         left(TG_OP, 1), audit.current_actor(), audit.current_client_ip(),
-        r.id, r.email, r.full_name, r.employee_no, r.designation, r.department_id, r.phone,
+        r.id, r.email, r.full_name, r.employee_no, r.designation, r.department_id, r.role_id, r.phone,
         r.status, r.status_reason, r.verified_by_id, r.verified_at,
         r.password_changed_at, r.must_change_password, r.created_at, r.updated_at);
     RETURN NULL;
@@ -410,74 +413,344 @@ REVOKE UPDATE, DELETE ON login_history FROM procurement_app;
 GRANT SELECT ON ALL TABLES IN SCHEMA audit TO procurement_app;
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA audit FROM procurement_app;
 
+
+-- =====================================================================
+-- 10. SEED DATA: ROLES, PERMISSIONS AND ROLE-PERMISSION TEMPLATES
+-- =====================================================================
+
 -- ---------------------------------------------------------------------
--- 10. Seed data
+-- 10.1 Roles (8 roles)
 -- ---------------------------------------------------------------------
 
 INSERT INTO roles (code, name, description) VALUES
- ('SYSTEM_ADMIN',        'System Administrator',            'Manages users and their permissions'),
- ('APPLICANT',           'Applicant (Requester)',           'Creates requests and gives technical review'),
- ('HOD',                 'Head of Department',              'Reviews departmental requests'),
- ('DEAN',                'Dean',                            'Reviews faculty-level requests'),
- ('FINANCE_OFFICER',     'Finance Officer',                 'Verifies budget availability'),
- ('PROCUREMENT_OFFICER', 'Procurement Officer',             'Manages invitations, dispatch tracking and coordination'),
- ('DATA_ENTRY',          'Procurement Data Entry Staff',    'Enters and verifies quotation data'),
+(
+    'SYSTEM_ADMIN',
+    'System Administrator',
+    'Manages user accounts and permissions and can participate in all procurement workflow phases.'
+),
+(
+    'PC_CHAIR',
+    'Procurement Committee Chair',
+    'Reviews requests, records committee decisions, recalls requests, approves price-deviation justifications and gives final decisions.'
+),
+(
+    'SAB',
+    'Senior Assistant Bursar',
+    'Checks budgets, manages suppliers and RFQs, verifies quotation data and prepares and issues purchase orders.'
+),
+(
+    'MA',
+    'Management Assistant',
+    'Uploads quotation documents, enters quotation and supplier data, records deliveries and registers assets.'
+),
+(
+    'TECH_EVALUATOR',
+    'Technical Evaluator',
+    'Performs technical and financial evaluations, prepares evaluation reports, views purchase orders and inspects delivered goods.'
+),
+(
+    'APPLICANT',
+    'Applicant (Requester)',
+    'Creates procurement requests, reviews quotations for own requests and submits acceptance reports or records order returns.'
+),
+(
+    'HOD',
+    'Head of Department',
+    'Has read-only access to procurement activities within the relevant department.'
+),
+(
+    'DEAN',
+    'Dean',
+    'Has read-only access to procurement activities across the relevant faculty.'
+)
+ON CONFLICT (code) DO NOTHING;
+
+
+-- ---------------------------------------------------------------------
+-- 10.2 Permissions (43 permissions)
+-- ---------------------------------------------------------------------
 
 INSERT INTO permissions (code, module, description) VALUES
- ('USER_VIEW',              'auth',  'View users'),
- ('USER_CREATE',            'auth',  'Create users'),
- ('USER_UPDATE',            'auth',  'Update users'),
- ('USER_SUSPEND',           'auth',  'Suspend or deactivate users'),
- ('USER_RESET_CREDENTIALS', 'auth',  'Send a new setup link or temporary password to a user'),
- ('PERMISSION_ASSIGN',      'auth',  'Add or remove permissions of a user'),
- ('ROLE_VIEW',              'auth',  'View roles and permissions'),
- ('AUDIT_VIEW',             'audit', 'View audit history');
 
--- Permission set of the System Administrator role: all auth permissions,
--- but NOT audit (separation of duties).
+-- User management and audit
+('USER_VIEW', 'auth', 'View users'),
+('USER_CREATE', 'auth', 'Create users'),
+('USER_UPDATE', 'auth', 'Edit user details'),
+('USER_SUSPEND', 'auth', 'Suspend and reactivate users'),
+('USER_RESET_CREDENTIALS', 'auth', 'Send account setup or password reset links'),
+('PERMISSION_ASSIGN', 'auth', 'Add or remove permissions assigned to users'),
+('ROLE_VIEW', 'auth', 'View role templates and available permissions'),
+('AUDIT_VIEW', 'audit', 'View audit history'),
+
+-- Requests and budget
+('REQUEST_CREATE', 'request', 'Create, edit and submit own requests while in DRAFT status'),
+('REQUEST_VIEW_OWN', 'request', 'View own requests and their procurement progress'),
+('REQUEST_VIEW_ALL', 'request', 'View all procurement requests'),
+('REQUEST_RECALL', 'request', 'Recall or close a submitted request and record the reason'),
+('PROCUREMENT_VIEW_DEPARTMENT', 'request', 'View procurement activities within own department'),
+('PROCUREMENT_VIEW_FACULTY', 'request', 'View procurement activities across own faculty'),
+('BUDGET_CHECK', 'request', 'Verify budget availability'),
+
+-- Committee review
+('COMMITTEE_REVIEW', 'committee', 'Review procurement requests and record comments'),
+('COMMITTEE_DECIDE', 'committee', 'Record committee decisions on procurement requests'),
+
+-- Suppliers and RFQs
+('SUPPLIER_VIEW', 'supplier', 'View supplier details'),
+('SUPPLIER_MANAGE', 'supplier', 'Register suppliers and enter or edit supplier details'),
+('RFQ_VIEW', 'supplier', 'View RFQs and supplier response tracking'),
+('RFQ_MANAGE', 'supplier', 'Prepare RFQs and manage dispatch, delivery and responses'),
+
+-- Quotations
+('QUOTATION_UPLOAD', 'quotation', 'Upload scanned quotations and record received dates'),
+('QUOTATION_ENTER', 'quotation', 'Correct AI-extracted drafts and enter quotation data'),
+('QUOTATION_VERIFY', 'quotation', 'Verify quotation data against original documents'),
+('QUOTATION_VIEW_ALL', 'quotation', 'View verified quotations'),
+('QUOTATION_VIEW_OWN_REQUEST', 'quotation', 'View quotations related to own requests'),
+
+-- Technical review and evaluation
+('TECH_REVIEW_SUBMIT', 'evaluation', 'Submit technical comments on quotations for own requests'),
+('EVALUATION_VIEW', 'evaluation', 'View procurement evaluation reports'),
+('EVALUATION_TECHNICAL', 'evaluation', 'Record technical compliance of supplier bids'),
+('EVALUATION_FINANCIAL', 'evaluation', 'Perform financial evaluation of supplier bids'),
+('EVALUATION_SUBMIT', 'evaluation', 'Submit evaluation reports and recommendations'),
+('JUSTIFICATION_SUBMIT', 'evaluation', 'Submit justification for selecting a higher-priced bid'),
+
+-- Approval
+('JUSTIFICATION_APPROVE', 'approval', 'Approve or reject price-deviation justifications'),
+('APPROVAL_FINAL', 'approval', 'Give final approval or decline with signature'),
+
+-- Purchase orders, delivery and acceptance
+('PO_VIEW', 'order', 'View purchase orders'),
+('PO_PREPARE', 'order', 'Prepare purchase orders'),
+('PO_ISSUE', 'order', 'Authorise and issue purchase orders'),
+('DELIVERY_RECORD', 'order', 'Record expected and actual delivery details'),
+('INSPECTION_RECORD', 'order', 'Record inspection results of delivered goods'),
+('ACCEPTANCE_SUBMIT', 'order', 'Submit acceptance reports and acceptance dates'),
+('ORDER_RETURN', 'order', 'Return orders and record return details and dates'),
+('ASSET_REGISTER', 'order', 'Register accepted goods as university assets'),
+
+-- Reports
+('REPORT_VIEW', 'report', 'View procurement reports and delay dashboards')
+
+ON CONFLICT (code) DO NOTHING;
+
+
+-- ---------------------------------------------------------------------
+-- 10.3 SYSTEM_ADMIN permission template
+-- All permissions except AUDIT_VIEW
+-- ---------------------------------------------------------------------
+
 INSERT INTO role_permissions (role_id, permission_id)
-SELECT r.id, p.id FROM roles r JOIN permissions p ON p.module = 'auth'
-WHERE r.code = 'SYSTEM_ADMIN';
+SELECT r.id, p.id
+FROM roles r
+CROSS JOIN permissions p
+WHERE r.code = 'SYSTEM_ADMIN'
+  AND p.code <> 'AUDIT_VIEW'
+ON CONFLICT (role_id, permission_id) DO NOTHING;
 
--- Permission set of the Auditor role: read-only.
+
+-- ---------------------------------------------------------------------
+-- 10.4 Other role-permission templates
+-- ---------------------------------------------------------------------
+
 INSERT INTO role_permissions (role_id, permission_id)
-SELECT r.id, p.id FROM roles r JOIN permissions p
-  ON p.code IN ('USER_VIEW', 'ROLE_VIEW', 'AUDIT_VIEW')
-WHERE r.code = 'AUDITOR';
+SELECT r.id, p.id
+FROM (
+    VALUES
 
--- Permissions for later modules (request, quotation, evaluation, ...) and the
--- permission sets of the other roles are added when those modules are built.
+    -- Procurement Committee Chair (12)
+    ('PC_CHAIR', 'REQUEST_VIEW_ALL'),
+    ('PC_CHAIR', 'REQUEST_RECALL'),
+    ('PC_CHAIR', 'COMMITTEE_REVIEW'),
+    ('PC_CHAIR', 'COMMITTEE_DECIDE'),
+    ('PC_CHAIR', 'SUPPLIER_VIEW'),
+    ('PC_CHAIR', 'RFQ_VIEW'),
+    ('PC_CHAIR', 'QUOTATION_VIEW_ALL'),
+    ('PC_CHAIR', 'EVALUATION_VIEW'),
+    ('PC_CHAIR', 'JUSTIFICATION_APPROVE'),
+    ('PC_CHAIR', 'APPROVAL_FINAL'),
+    ('PC_CHAIR', 'PO_VIEW'),
+    ('PC_CHAIR', 'REPORT_VIEW'),
+
+    -- Senior Assistant Bursar (13)
+    ('SAB', 'REQUEST_VIEW_ALL'),
+    ('SAB', 'BUDGET_CHECK'),
+    ('SAB', 'SUPPLIER_VIEW'),
+    ('SAB', 'SUPPLIER_MANAGE'),
+    ('SAB', 'RFQ_VIEW'),
+    ('SAB', 'RFQ_MANAGE'),
+    ('SAB', 'QUOTATION_VERIFY'),
+    ('SAB', 'QUOTATION_VIEW_ALL'),
+    ('SAB', 'EVALUATION_VIEW'),
+    ('SAB', 'PO_VIEW'),
+    ('SAB', 'PO_PREPARE'),
+    ('SAB', 'PO_ISSUE'),
+    ('SAB', 'REPORT_VIEW'),
+
+    -- Management Assistant (10)
+    ('MA', 'REQUEST_VIEW_ALL'),
+    ('MA', 'SUPPLIER_VIEW'),
+    ('MA', 'SUPPLIER_MANAGE'),
+    ('MA', 'RFQ_VIEW'),
+    ('MA', 'QUOTATION_UPLOAD'),
+    ('MA', 'QUOTATION_ENTER'),
+    ('MA', 'QUOTATION_VIEW_ALL'),
+    ('MA', 'PO_VIEW'),
+    ('MA', 'DELIVERY_RECORD'),
+    ('MA', 'ASSET_REGISTER'),
+
+    -- Technical Evaluator (9)
+    ('TECH_EVALUATOR', 'REQUEST_VIEW_ALL'),
+    ('TECH_EVALUATOR', 'QUOTATION_VIEW_ALL'),
+    ('TECH_EVALUATOR', 'EVALUATION_VIEW'),
+    ('TECH_EVALUATOR', 'EVALUATION_TECHNICAL'),
+    ('TECH_EVALUATOR', 'EVALUATION_FINANCIAL'),
+    ('TECH_EVALUATOR', 'EVALUATION_SUBMIT'),
+    ('TECH_EVALUATOR', 'JUSTIFICATION_SUBMIT'),
+    ('TECH_EVALUATOR', 'PO_VIEW'),
+    ('TECH_EVALUATOR', 'INSPECTION_RECORD'),
+
+    -- Applicant (6)
+    ('APPLICANT', 'REQUEST_CREATE'),
+    ('APPLICANT', 'REQUEST_VIEW_OWN'),
+    ('APPLICANT', 'QUOTATION_VIEW_OWN_REQUEST'),
+    ('APPLICANT', 'TECH_REVIEW_SUBMIT'),
+    ('APPLICANT', 'ACCEPTANCE_SUBMIT'),
+    ('APPLICANT', 'ORDER_RETURN'),
+
+    -- Head of Department (1)
+    ('HOD', 'PROCUREMENT_VIEW_DEPARTMENT'),
+
+    -- Dean (1)
+    ('DEAN', 'PROCUREMENT_VIEW_FACULTY')
+
+) AS rp(role_code, permission_code)
+JOIN roles r ON r.code = rp.role_code
+JOIN permissions p ON p.code = rp.permission_code
+
+ON CONFLICT (role_id, permission_id) DO NOTHING;
+
 
 -- ---------------------------------------------------------------------
--- 11. Departments (examples). Departments are maintained here by the
---     DB administrator. Replace with the real list and remove the "-- ".
+-- 10.5 Verify generated role and permission templates
 -- ---------------------------------------------------------------------
 
--- INSERT INTO departments (code, name, faculty) VALUES
---  ('CS',  'Computer Science',  'Faculty of Applied Sciences'),
---  ('ENG', 'Engineering',       'Faculty of Technology');
+SELECT
+    r.code AS role_code,
+    r.name AS role_name,
+    COUNT(rp.permission_id) AS permission_count
+FROM roles r
+LEFT JOIN role_permissions rp ON rp.role_id = r.id
+GROUP BY r.id, r.code, r.name
+ORDER BY r.id;
 
--- ---------------------------------------------------------------------
--- 12. FIRST SYSTEM ADMINISTRATOR (optional)
---     The account has no password. The admin gets a setup link by email
---     through the application. Replace the email address, remove the
---     leading "-- " from the lines below, and run them.
--- ---------------------------------------------------------------------
+SELECT
+    p.module,
+    COUNT(*) AS permission_count
+FROM permissions p
+GROUP BY p.module
+ORDER BY p.module;
 
--- INSERT INTO users (email, full_name, employee_no, designation, status, must_change_password, verified_at)
--- VALUES ('your.admin@uwu.ac.lk', 'System Administrator', 'ADMIN-001', 'System Administrator', 'VERIFIED', true, now());
---
--- INSERT INTO user_permissions (user_id, permission_id)
--- SELECT u.id, rp.permission_id
--- FROM users u
--- CROSS JOIN roles r
--- JOIN role_permissions rp ON rp.role_id = r.id
--- WHERE u.email = 'your.admin@uwu.ac.lk' AND r.code = 'SYSTEM_ADMIN';
+SELECT
+    COUNT(*) AS total_permissions
+FROM permissions;
 
--- ---------------------------------------------------------------------
--- 13. Quick check (optional)
--- ---------------------------------------------------------------------
--- \dt public.*          -- 9 tables
--- \dt audit.*           -- 2 audit tables
--- SELECT count(*) FROM roles;         -- 14
--- SELECT count(*) FROM permissions;   -- 8
+SELECT
+    COUNT(*) AS total_role_permission_assignments
+FROM role_permissions;
+
+-- =====================================================
+-- 1. DEPARTMENTS
+-- =====================================================
+
+INSERT INTO departments (code, name, faculty) VALUES
+
+    -- Faculty of Animal Science and Export Agriculture
+    ('ANS', 'Animal Science',
+        'Faculty of Animal Science and Export Agriculture'),
+
+    ('EAG', 'Export Agriculture',
+        'Faculty of Animal Science and Export Agriculture'),
+
+    ('FST', 'Food Science and Technology',
+        'Faculty of Animal Science and Export Agriculture'),
+
+    -- Faculty of Applied Sciences
+    ('CSI', 'Computer Science and Informatics',
+        'Faculty of Applied Sciences'),
+
+    ('DST', 'Science and Technology',
+        'Faculty of Applied Sciences'),
+
+    ('AES', 'Applied Earth Sciences',
+        'Faculty of Applied Sciences'),
+
+    -- Faculty of Management
+    ('MGS', 'Management Science',
+        'Faculty of Management'),
+
+    ('TS', 'Tourism Studies',
+        'Faculty of Management'),
+
+    -- Faculty of Technological Studies
+    ('ET', 'Engineering Technology',
+        'Faculty of Technological Studies'),
+
+    ('BST', 'Biosystems Technology',
+        'Faculty of Technological Studies'),
+
+    ('ICT', 'Information and Communication Technology',
+        'Faculty of Technological Studies')
+
+ON CONFLICT (code) DO NOTHING;
+
+-- Sample users (one per role, no passwords stored in SQL)
+INSERT INTO users (
+    email, full_name, employee_no, designation,
+    department_id, role_id, phone, status, must_change_password, verified_at
+)
+SELECT
+    v.email,
+    v.full_name,
+    v.employee_no,
+    v.designation,
+    d.id,
+    r.id,
+    v.phone,
+    'VERIFIED',
+    true,
+    now()
+FROM (
+    VALUES
+        ('admin@uwu.ac.lk',     'System Administrator',   'EMP-ADMIN-01', 'System Administrator',       'CSI', 'SYSTEM_ADMIN',  '+94550000001'),
+        ('pcchair@uwu.ac.lk',   'Dr. Kamal Silva',        'EMP-PCC-01',   'Procurement Committee Chair','MGS', 'PC_CHAIR',      '+94550000002'),
+        ('sab@uwu.ac.lk',       'Nimali Jayawardena',     'EMP-SAB-01',   'Senior Assistant Bursar',    'MGS', 'SAB',           '+94550000003'),
+        ('ma@uwu.ac.lk',        'Kasun Perera',           'EMP-MA-01',    'Management Assistant',       'CSI', 'MA',            '+94550000004'),
+        ('evaluator@uwu.ac.lk', 'Eng. Ruwan Bandara',     'EMP-TE-01',    'Technical Evaluator',        'ET',  'TECH_EVALUATOR', '+94550000005'),
+        ('applicant@uwu.ac.lk', 'Dr. Sanduni Fernando',   'EMP-APP-01',   'Senior Lecturer',            'CSI', 'APPLICANT',     '+94550000006'),
+        ('hod.csi@uwu.ac.lk',   'Prof. Ajith Kumara',     'EMP-HOD-01',   'Head of Department - CSI',   'CSI', 'HOD',           '+94550000007'),
+        ('dean.fas@uwu.ac.lk',  'Prof. Malini Dissanayake','EMP-DEAN-01', 'Dean - Applied Sciences',    'DST', 'DEAN',          '+94550000008')
+) AS v(email, full_name, employee_no, designation, dept_code, role_code, phone)
+JOIN departments d ON d.code = v.dept_code
+JOIN roles r       ON r.code = v.role_code
+ON CONFLICT (employee_no) DO NOTHING;
+
+-- Copy each sample user's permissions from their role's template
+INSERT INTO user_permissions (user_id, permission_id)
+SELECT u.id, rp.permission_id
+FROM users u
+JOIN role_permissions rp ON rp.role_id = u.role_id
+WHERE u.employee_no IN (
+    'EMP-ADMIN-01', 'EMP-PCC-01', 'EMP-SAB-01', 'EMP-MA-01',
+    'EMP-TE-01', 'EMP-APP-01', 'EMP-HOD-01', 'EMP-DEAN-01'
+)
+ON CONFLICT (user_id, permission_id) DO NOTHING;
+
+-- Verify user permission counts
+SELECT u.employee_no, r.code AS role_code, COUNT(up.permission_id) AS assigned_permissions
+FROM users u
+JOIN roles r ON r.id = u.role_id
+LEFT JOIN user_permissions up ON up.user_id = u.id
+GROUP BY u.id, u.employee_no, r.code
+ORDER BY u.id;
