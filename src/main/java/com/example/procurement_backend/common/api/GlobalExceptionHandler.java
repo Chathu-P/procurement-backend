@@ -3,6 +3,7 @@ package com.example.procurement_backend.common.api;
 import jakarta.persistence.EntityNotFoundException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
+import com.example.procurement_backend.common.exception.ConflictException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.InvalidDataAccessApiUsageException;
 import org.springframework.dao.OptimisticLockingFailureException;
@@ -124,6 +125,16 @@ public class GlobalExceptionHandler {
     ) {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(
                 new ApiError(HttpStatus.CONFLICT, "The record was modified by another user. Please refresh and try again.", request.getRequestURI())
+        );
+    }
+
+    @ExceptionHandler(ConflictException.class)
+    public ResponseEntity<ApiError> handleConflict(
+            ConflictException ex,
+            HttpServletRequest request
+    ) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(
+                new ApiError(HttpStatus.CONFLICT, ex.getMessage(), request.getRequestURI())
         );
     }
 
