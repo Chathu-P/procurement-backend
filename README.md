@@ -1,6 +1,6 @@
 # Procurement Backend
 
-Spring Boot backend project for a procurement management system. This repository currently contains the application bootstrap and initial package structure; the API controllers and service classes are not implemented yet.
+Spring Boot backend project for a procurement management system. The backend contains authentication, user and supplier modules, plus the Phase 1–2 procurement workflow APIs.
 
 ## Technology
 
@@ -38,7 +38,7 @@ macOS/Linux:
 ./mvnw spring-boot:run
 ```
 
-The Spring application name is `procurement-backend`. No custom server port or external service configuration is currently defined.
+The Spring application name is `procurement-backend`. PostgreSQL connection settings are configured in `src/main/resources/application.properties`; use environment-specific values for non-local environments.
 
 ### Build
 
@@ -68,7 +68,7 @@ macOS/Linux:
 ./mvnw test
 ```
 
-The existing test is a Spring application-context smoke test.
+Tests include the Spring application-context smoke test and focused workflow service tests.
 
 ## Project structure
 
@@ -84,6 +84,8 @@ src/
         service/                           Authentication, user, and role service classes
       common/                              Shared API, configuration, exception, persistence, and utility packages
       doument/                             Document-related package (currently named `doument`)
+      supplier/                            Supplier master-record module
+      workflow/                            Procurement workflow module (API, domain, DTO, repository, service)
       notification/                        Notification-related package
     resources/
       application.yaml                     Spring application configuration
@@ -96,11 +98,15 @@ src/
 
 The Java package root is `com.example.procurement_backend`.
 
-## Current implementation status
+## Database setup
 
-The project is at an initial scaffold stage. The application entry point and package/class placeholders are present, but the API controllers and service classes do not currently define endpoints or business logic. The current Maven dependencies include Spring MVC and Spring Boot's MVC test support; database integration, authentication/JWT libraries, and API documentation tooling are not configured yet.
+The application uses PostgreSQL with `spring.jpa.hibernate.ddl-auto=validate`. Create the database schema and seed/reference data by following the instructions in `procurement_db_setup.sql` before starting the application. The setup script defines the request, line-item, and workflow timeline tables as well as immutable trigger-written audit snapshots in the `audit` schema.
 
-The default configuration in `src/main/resources/application.yaml` sets only the Spring application name. Add environment-specific settings and secrets through external configuration rather than committing credentials to the repository.
+## Procurement workflow API
+
+Phase 1–2 endpoints are rooted at `/api/workflow/requests`. They support permission-filtered listing, request submission, budget verification, and committee approval, rejection, or recall. A recalled request remains locked; corrections are submitted as a new request.
+
+The backend uses permission codes rather than role names to authorize actions. Workflow persistence and business rules live in the `workflow` module; other modules should integrate through APIs/services rather than directly coupling their persistence layers.
 
 ## Contributing
 
