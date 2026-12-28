@@ -2,8 +2,9 @@
 -- procurement_db_setup.sql
 -- University Procurement Management System
 -- Authentication and permission-based access control for a new database.
--- Audit tables (filled by database triggers) exist only for the most
--- critical tables: users and user_permissions.            PostgreSQL 14+
+-- Audit tables (filled by database triggers) capture users, user_permissions,
+-- and the procurement workflow's requests, line items, and timeline comments.
+--                                                       PostgreSQL 14+
 --
 -- NAMING CONVENTIONS (chosen to work with Spring Boot / Spring Data JPA):
 --   * snake_case table and column names; Spring Boot's default naming
@@ -273,8 +274,61 @@ CREATE UNIQUE INDEX uq_suppliers_business_reg_no
 CREATE INDEX idx_suppliers_category ON suppliers (category);
 CREATE INDEX idx_suppliers_active   ON suppliers (is_active);
 CREATE INDEX idx_suppliers_company  ON suppliers (LOWER(company_name));
+
 -- ---------------------------------------------------------------------
--- 5. Audit tables (audit schema) - ONLY the most critical tables
+-- 5. Procurement workflow (Phases 1 and 2)
+-- ---------------------------------------------------------------------
+
+CREATE TABLE procurement_requests (
+    id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    reference        varchar(20) NOT NULL UNIQUE,
+    title            varchar(200) NOT NULL,
+    department_id    bigint NOT NULL REFERENCES departments(id),
+    requester_id     bigint NOT NULL REFERENCES users(id),
+    phase            smallint NOT NULL DEFAULT 2 CHECK (phase BETWEEN 1 AND 6),
+    status           varchar(50) NOT NULL,
+    estimated_total  numeric(14,2) NOT NULL DEFAULT 0 CHECK (estimated_total >= 0),
+    budget_code      varchar(100),
+    budget_available boolean NOT NULL DEFAULT false,
+    justification    text NOT NULL,
+    deadline         date,
+    created_at       timestamptz NOT NULL DEFAULT now(),
+    updated_at       timestamptz NOT NULL DEFAULT now(),
+    version          bigint NOT NULL DEFAULT 0
+);
+CREATE INDEX ix_procurement_requests_department ON procurement_requests (department_id);
+CREATE INDEX ix_procurement_requests_requester ON procurement_requests (requester_id);
+CREATE INDEX ix_procurement_requests_phase ON procurement_requests (phase);
+CREATE INDEX ix_procurement_requests_status ON procurement_requests (status);
+
+CREATE TABLE procurement_request_items (
+    id                    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    request_id            bigint NOT NULL REFERENCES procurement_requests(id),
+    description           varchar(500) NOT NULL,
+    quantity              numeric(14,3) NOT NULL CHECK (quantity > 0),
+    unit                  varchar(50) NOT NULL,
+    estimated_unit_price  numeric(14,2) NOT NULL CHECK (estimated_unit_price > 0),
+    specifications        text NOT NULL
+);
+CREATE INDEX ix_procurement_request_items_request ON procurement_request_items (request_id);
+
+CREATE TABLE workflow_comments (
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    request_id  bigint NOT NULL REFERENCES procurement_requests(id),
+    author_id   bigint NOT NULL REFERENCES users(id),
+    author_name varchar(150) NOT NULL,
+    author_role varchar(100) NOT NULL,
+    message     text NOT NULL,
+    type        varchar(20) NOT NULL CHECK (type IN ('COMMENT', 'SYSTEM', 'TECHNICAL')),
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX ix_workflow_comments_request ON workflow_comments (request_id, created_at DESC, id DESC);
+
+CREATE TRIGGER trg_procurement_requests_updated_at BEFORE UPDATE ON procurement_requests
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- ---------------------------------------------------------------------
+-- 6. Audit tables (audit schema)
 --    Each row is a full snapshot AFTER the change (BEFORE for deletes).
 --    To see what changed, compare a row with the previous snapshot of the
 --    same id. No foreign keys or unique constraints: audit rows must
@@ -328,8 +382,73 @@ CREATE TABLE audit.user_permissions_aud (
 CREATE INDEX ix_user_permissions_aud_id ON audit.user_permissions_aud (id, audit_id);
 CREATE INDEX ix_user_permissions_aud_user ON audit.user_permissions_aud (user_id);
 
+CREATE TABLE audit.procurement_requests_aud (
+    audit_id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    operation        varchar(1) NOT NULL CHECK (operation IN ('I','U','D')),
+    changed_at       timestamptz NOT NULL DEFAULT clock_timestamp(),
+    changed_by       bigint,
+    client_ip        varchar(45),
+    db_user          varchar(63) NOT NULL DEFAULT session_user,
+    txid             bigint NOT NULL DEFAULT txid_current(),
+    id               bigint NOT NULL,
+    reference        varchar(20),
+    title            varchar(200),
+    department_id    bigint,
+    requester_id     bigint,
+    phase            smallint,
+    status           varchar(50),
+    estimated_total  numeric(14,2),
+    budget_code      varchar(100),
+    budget_available boolean,
+    justification    text,
+    deadline         date,
+    created_at       timestamptz,
+    updated_at       timestamptz,
+    version          bigint
+);
+CREATE INDEX ix_procurement_requests_aud_id ON audit.procurement_requests_aud (id, audit_id);
+
+CREATE TABLE audit.procurement_request_items_aud (
+    audit_id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    operation              varchar(1) NOT NULL CHECK (operation IN ('I','U','D')),
+    changed_at             timestamptz NOT NULL DEFAULT clock_timestamp(),
+    changed_by             bigint,
+    client_ip              varchar(45),
+    db_user                varchar(63) NOT NULL DEFAULT session_user,
+    txid                   bigint NOT NULL DEFAULT txid_current(),
+    id                     bigint NOT NULL,
+    request_id             bigint,
+    description            varchar(500),
+    quantity               numeric(14,3),
+    unit                   varchar(50),
+    estimated_unit_price   numeric(14,2),
+    specifications         text
+);
+CREATE INDEX ix_procurement_request_items_aud_id ON audit.procurement_request_items_aud (id, audit_id);
+CREATE INDEX ix_procurement_request_items_aud_request ON audit.procurement_request_items_aud (request_id);
+
+CREATE TABLE audit.workflow_comments_aud (
+    audit_id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    operation   varchar(1) NOT NULL CHECK (operation IN ('I','U','D')),
+    changed_at  timestamptz NOT NULL DEFAULT clock_timestamp(),
+    changed_by  bigint,
+    client_ip   varchar(45),
+    db_user     varchar(63) NOT NULL DEFAULT session_user,
+    txid        bigint NOT NULL DEFAULT txid_current(),
+    id          bigint NOT NULL,
+    request_id  bigint,
+    author_id   bigint,
+    author_name varchar(150),
+    author_role varchar(100),
+    message     text,
+    type        varchar(20),
+    created_at  timestamptz
+);
+CREATE INDEX ix_workflow_comments_aud_id ON audit.workflow_comments_aud (id, audit_id);
+CREATE INDEX ix_workflow_comments_aud_request ON audit.workflow_comments_aud (request_id);
+
 -- ---------------------------------------------------------------------
--- 6. Audit trigger functions
+-- 7. Audit trigger functions
 --    SECURITY DEFINER: they run with the owner's rights, so the application
 --    role never needs INSERT permission on the audit tables.
 -- ---------------------------------------------------------------------
@@ -376,17 +495,70 @@ BEGIN
     RETURN NULL;
 END $$;
 
+CREATE OR REPLACE FUNCTION audit.fn_procurement_requests_aud() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+DECLARE r public.procurement_requests;
+BEGIN
+    IF TG_OP = 'DELETE' THEN r := OLD; ELSE r := NEW; END IF;
+    INSERT INTO audit.procurement_requests_aud (
+        operation, changed_by, client_ip, id, reference, title, department_id,
+        requester_id, phase, status, estimated_total, budget_code, budget_available,
+        justification, deadline, created_at, updated_at, version)
+    VALUES (
+        left(TG_OP, 1), audit.current_actor(), audit.current_client_ip(), r.id,
+        r.reference, r.title, r.department_id, r.requester_id, r.phase, r.status,
+        r.estimated_total, r.budget_code, r.budget_available, r.justification,
+        r.deadline, r.created_at, r.updated_at, r.version);
+    RETURN NULL;
+END $$;
+
+CREATE OR REPLACE FUNCTION audit.fn_procurement_request_items_aud() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+DECLARE r public.procurement_request_items;
+BEGIN
+    IF TG_OP = 'DELETE' THEN r := OLD; ELSE r := NEW; END IF;
+    INSERT INTO audit.procurement_request_items_aud (
+        operation, changed_by, client_ip, id, request_id, description, quantity,
+        unit, estimated_unit_price, specifications)
+    VALUES (
+        left(TG_OP, 1), audit.current_actor(), audit.current_client_ip(), r.id,
+        r.request_id, r.description, r.quantity, r.unit, r.estimated_unit_price,
+        r.specifications);
+    RETURN NULL;
+END $$;
+
+CREATE OR REPLACE FUNCTION audit.fn_workflow_comments_aud() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+DECLARE r public.workflow_comments;
+BEGIN
+    IF TG_OP = 'DELETE' THEN r := OLD; ELSE r := NEW; END IF;
+    INSERT INTO audit.workflow_comments_aud (
+        operation, changed_by, client_ip, id, request_id, author_id, author_name,
+        author_role, message, type, created_at)
+    VALUES (
+        left(TG_OP, 1), audit.current_actor(), audit.current_client_ip(), r.id,
+        r.request_id, r.author_id, r.author_name, r.author_role, r.message, r.type,
+        r.created_at);
+    RETURN NULL;
+END $$;
+
 -- ---------------------------------------------------------------------
--- 7. Attach the audit triggers
+-- 8. Attach the audit triggers
 -- ---------------------------------------------------------------------
 
 CREATE TRIGGER trg_users_audit AFTER INSERT OR UPDATE OR DELETE ON users
     FOR EACH ROW EXECUTE FUNCTION audit.fn_users_aud();
 CREATE TRIGGER trg_user_permissions_audit AFTER INSERT OR UPDATE OR DELETE ON user_permissions
     FOR EACH ROW EXECUTE FUNCTION audit.fn_user_permissions_aud();
+CREATE TRIGGER trg_procurement_requests_audit AFTER INSERT OR UPDATE OR DELETE ON procurement_requests
+    FOR EACH ROW EXECUTE FUNCTION audit.fn_procurement_requests_aud();
+CREATE TRIGGER trg_procurement_request_items_audit AFTER INSERT OR UPDATE OR DELETE ON procurement_request_items
+    FOR EACH ROW EXECUTE FUNCTION audit.fn_procurement_request_items_aud();
+CREATE TRIGGER trg_workflow_comments_audit AFTER INSERT OR UPDATE OR DELETE ON workflow_comments
+    FOR EACH ROW EXECUTE FUNCTION audit.fn_workflow_comments_aud();
 
 -- ---------------------------------------------------------------------
--- 8. Make the audit tables insert-only (second line of defence)
+-- 9. Make the audit tables insert-only (second line of defence)
 -- ---------------------------------------------------------------------
 
 CREATE OR REPLACE FUNCTION audit.prevent_modification() RETURNS trigger
@@ -399,7 +571,13 @@ END $$;
 DO $$
 DECLARE t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['users_aud','user_permissions_aud']
+    FOREACH t IN ARRAY ARRAY[
+        'users_aud',
+        'user_permissions_aud',
+        'procurement_requests_aud',
+        'procurement_request_items_aud',
+        'workflow_comments_aud'
+    ]
     LOOP
         EXECUTE format('CREATE TRIGGER trg_%1$s_immutable BEFORE UPDATE OR DELETE ON audit.%1$I
                          FOR EACH ROW EXECUTE FUNCTION audit.prevent_modification()', t);
@@ -409,7 +587,7 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------------
--- 9. Privileges for the application role
+-- 10. Privileges for the application role
 -- ---------------------------------------------------------------------
 
 GRANT USAGE ON SCHEMA public, audit TO procurement_app;
@@ -431,6 +609,7 @@ REVOKE DELETE ON users FROM procurement_app;
 
 -- The login log is insert-only for the application.
 REVOKE UPDATE, DELETE ON login_history FROM procurement_app;
+REVOKE UPDATE, DELETE ON workflow_comments FROM procurement_app;
 
 -- The application can read audit data but can never write it directly.
 -- Rows are written only by the SECURITY DEFINER trigger functions.
@@ -439,7 +618,7 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA audit FROM procu
 
 
 -- =====================================================================
--- 10. SEED DATA: ROLES, PERMISSIONS AND ROLE-PERMISSION TEMPLATES
+-- 11. SEED DATA: ROLES, PERMISSIONS AND ROLE-PERMISSION TEMPLATES
 -- =====================================================================
 
 -- ---------------------------------------------------------------------

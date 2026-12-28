@@ -57,6 +57,7 @@ public class SupplierService {
                         cb.like(cb.lower(root.get("businessRegNo")), pattern),
                         cb.like(cb.lower(cb.coalesce(root.get("contactPerson"), "")), pattern),
                         cb.like(cb.lower(cb.coalesce(root.get("email"), "")), pattern),
+                        cb.like(cb.lower(cb.coalesce(root.get("address"), "")), pattern),
                         cb.like(cb.lower(root.get("category")), pattern)
                 ));
             }
